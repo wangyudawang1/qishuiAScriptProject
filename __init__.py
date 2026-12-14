@@ -58,10 +58,67 @@ _DEFAULT_CONFIG = {
     "MIAN_PRESET": "default_top_right",
     "MIAN_X_RATIO": None,
     "MIAN_Y_RATIO": None,
-    "MIAN_FALLBACK_RATIOS": ((0.790, 0.814),),
+    "MIAN_FALLBACK_RATIOS": ((0.937, 0.063), (0.790, 0.814)),
     "AUTO_TRY_MIAN_FALLBACK": True,
     "AUTO_CLICK_MIAN": True,
 }
+
+
+def _is_valid_number(val):
+    """判断是否为有效数值（排除 bool）。"""
+    return not isinstance(val, bool) and isinstance(val, (int, float))
+
+
+def _validate_config(resolved):
+    """校验合并后的配置项，修正越界/非法值并收集可读告警。"""
+    warnings = []
+    default_ratio = _DEFAULT_CONFIG["MIAN_PRESETS"]["default_top_right"]
+
+    rx = resolved.get("MIAN_X_RATIO")
+    ry = resolved.get("MIAN_Y_RATIO")
+    if not (_is_valid_number(rx) and _is_valid_number(ry) and 0.0 < float(rx) < 1.0 and 0.0 < float(ry) < 1.0):
+        warnings.append(
+            f"MIAN_X_RATIO/MIAN_Y_RATIO=({rx!r}, {ry!r}) 必须为 (0, 1) 区间比例坐标，"
+            f"已回退 {default_ratio}"
+        )
+        resolved["MIAN_X_RATIO"] = float(default_ratio[0])
+        resolved["MIAN_Y_RATIO"] = float(default_ratio[1])
+    else:
+        resolved["MIAN_X_RATIO"] = float(rx)
+        resolved["MIAN_Y_RATIO"] = float(ry)
+
+    for key in (
+        "MAX_LOOP_COUNT",
+        "MAX_IDLE_ROUNDS",
+        "FIRST_ROUND_TIMEOUT",
+        "AD_COUNTDOWN_TIMEOUT",
+        "MAX_AD_TIMEOUT",
+    ):
+        val = resolved.get(key)
+        if not _is_valid_number(val) or val <= 0:
+            default_val = _DEFAULT_CONFIG[key]
+            warnings.append(f"{key}={val!r} 非法或 <= 0，已回退默认值 {default_val}")
+            resolved[key] = default_val
+
+    for key in (
+        "TARGET_CLAIM_COUNT",
+        "LOOP_INTERVAL",
+        "COUNTDOWN_STALL_TIMEOUT",
+        "CLICK_JITTER_PX",
+    ):
+        val = resolved.get(key)
+        if not _is_valid_number(val) or val < 0:
+            warnings.append(f"{key}={val!r} 非法或 < 0，已钳位为 0")
+            resolved[key] = 0
+
+    if resolved["MAX_AD_TIMEOUT"] < resolved["AD_COUNTDOWN_TIMEOUT"]:
+        warnings.append(
+            f"MAX_AD_TIMEOUT={resolved['MAX_AD_TIMEOUT']!r} 小于 "
+            f"AD_COUNTDOWN_TIMEOUT={resolved['AD_COUNTDOWN_TIMEOUT']!r}，已自动上调"
+        )
+        resolved["MAX_AD_TIMEOUT"] = resolved["AD_COUNTDOWN_TIMEOUT"]
+
+    return resolved, warnings
 
 
 def _resolve_mian_ratio(presets, preset_name, x_override, y_override):
@@ -99,7 +156,8 @@ def _load_user_config():
                     mod = importlib.util.module_from_spec(spec)
                     spec.loader.exec_module(mod)
                     cfg_mod = mod
-            except Exception:
+            except Exception as e:
+                print(f"[config] 加载 config.py 失败，已回退内置默认配置: {e}", file=sys.stderr)
                 cfg_mod = None
 
     resolved = {}
@@ -121,6 +179,9 @@ def _load_user_config():
         print(f"[config] {preset_warning}", file=sys.stderr)
     resolved["MIAN_X_RATIO"] = x_ratio
     resolved["MIAN_Y_RATIO"] = y_ratio
+    resolved, config_warnings = _validate_config(resolved)
+    for warn in config_warnings:
+        print(f"[config] {warn}", file=sys.stderr)
     return resolved
 
 
@@ -187,7 +248,11 @@ CLOSE_KEYWORDS = (
 )
 
 # 广告倒计时文案与继续观看挽留提示
-COUNTDOWN_KEYWORDS = ("秒后可领取", "秒后领取", "秒后关闭", "秒后获得")
+COUNTDOWN_KEYWORDS = (
+    "秒后可领取", "秒后领取", "秒后关闭", "秒后获得",
+    "s后可领取", "s后领取", "S后可领取", "S后领取",
+)
+_COUNTDOWN_RE = re.compile(r"(\d+)\s*[秒sS]后")
 CONTINUE_WATCHING_KEYWORDS = ("继续观看", "继续看视频", "继续看广告")
 
 # 当日额度领满特征（命中后立即体面退出，不空耗 10 轮）
@@ -428,6 +493,7 @@ def _selector_find(text, rect=None, by="text"):
                     "text": text,
                     "center_x": cx,
                     "center_y": cy,
+                    "rect": b,
                     "confidence": 1.0,
                     "source": "selector",
                     "node": node,
@@ -596,6 +662,7 @@ def enter_ad_from_home(verify=True) -> bool:
     从首页进入广告：先点击主入口坐标；若开启多位置自动回退且点击后仍停留在首页，
     依次尝试 MIAN_FALLBACK_RATIOS（如华为播放页右侧入口），直到成功离开首页。
     """
+    global MIAN_X_RATIO, MIAN_Y_RATIO
     if not click_mian_button():
         return False
     if not verify or not AUTO_TRY_MIAN_FALLBACK or not MIAN_FALLBACK_RATIOS:
@@ -615,7 +682,8 @@ def enter_ad_from_home(verify=True) -> bool:
         click_mian_button(x_ratio=fx, y_ratio=fy, label=f"备选免字入口#{idx}")
         time.sleep(1.8)
         if not is_on_home_page():
-            log(f"  💡 备选入口 ({fx:.3f}, {fy:.3f}) 已生效！建议将 config.py 改为对应预设。")
+            MIAN_X_RATIO, MIAN_Y_RATIO = fx, fy
+            log(f"  💡 备选入口 ({fx:.3f}, {fy:.3f}) 已生效！已自动切换为本次运行主入口，建议同步更新 config.py。")
             return True
     return False
 
@@ -638,7 +706,12 @@ def skip_splash_ad(timeout=5) -> bool:
             sel_hit = _selector_find(kw, rect=rect_skip, by="text") or _selector_find(kw, rect=rect_skip, by="desc")
             if sel_hit:
                 log(f"  [扫描#{scan} Selector] 命中开屏跳过: '{sel_hit.get('text')}'")
-                safe_click(sel_hit["center_x"], sel_hit["center_y"], "跳过开屏广告")
+                safe_click(
+                    sel_hit["center_x"],
+                    sel_hit["center_y"],
+                    "跳过开屏广告",
+                    bound_rect=sel_hit.get("rect"),
+                )
                 return True
 
         # 2) 单次全屏 OCR：同时检测开屏跳过与首页就绪（已进首页则直接短路退出）
@@ -688,7 +761,12 @@ def dismiss_popups(max_rounds=3) -> int:
         # OCR 未识别出文字关闭按钮时，尝试无障碍 desc 图标按钮（如 × 图标）
         desc_hit = _selector_find("关闭", by="desc") or _selector_find("取消", by="desc")
         if desc_hit:
-            if safe_click(desc_hit["center_x"], desc_hit["center_y"], "关闭弹窗(控件desc)"):
+            if safe_click(
+                desc_hit["center_x"],
+                desc_hit["center_y"],
+                "关闭弹窗(控件desc)",
+                bound_rect=desc_hit.get("rect"),
+            ):
                 closed += 1
                 time.sleep(1.0)
                 continue
@@ -799,46 +877,59 @@ def handle_live_prompt(texts) -> bool:
     return False
 
 
-def handle_live_room(texts) -> bool:
+def _close_top_overlay(texts, top_y_ratio, desc_prefix, label, include_exit=True) -> bool:
     """
-    处理已进入直播间的情况：直播间不算广告时长，必须立即退出。
-    优先级：1) 顶部关闭/退出无障碍控件 → 2) 顶部关闭文字/符号 → 3) 右上角 X → 4) 返回键兜底。
+    通用顶部浮层关闭（直播间 / 广告落地页共用）：
+      1) 无障碍顶部关闭/退出 desc 控件（含 bound_rect 限位抖动）
+      2) 顶部 OCR 文字/符号（排除含「坚持 / 放弃」的挽留陷阱）
+      3) 右上角单个 X/x
+      4) 返回键兜底
     """
-    top_rect = [0, 0, SCREEN_W, int(SCREEN_H * 0.20)]
-
-    # 1) 安卓优势：无障碍控件树识别纯图标关闭按钮（如 ImageView contentDescription="关闭"）
+    top_rect = [0, 0, SCREEN_W, int(SCREEN_H * top_y_ratio)]
     for desc in ("关闭", "退出"):
         sel_hit = _selector_find(desc, rect=top_rect, by="desc")
         if sel_hit:
-            log(f"    ⚠️  已在直播间 → 点击顶部控件[{desc}] @ ({sel_hit['center_x']}, {sel_hit['center_y']})")
-            safe_click(sel_hit["center_x"], sel_hit["center_y"], f"关闭直播间(desc:{desc})", sleep_after=1.5)
+            log(f"  ⚠️  {label} → 点击顶部控件[{desc}] @ ({sel_hit['center_x']}, {sel_hit['center_y']})")
+            safe_click(
+                sel_hit["center_x"],
+                sel_hit["center_y"],
+                f"{desc_prefix}(desc:{desc})",
+                sleep_after=1.5,
+                bound_rect=sel_hit.get("rect"),
+            )
             return True
 
-    # 2) OCR 识别顶部文字或常见叉号
-    hit = _find_in_texts(texts, ("关闭", "退出", "×", "✕", "✖"), rect=top_rect)
+    ocr_kws = ("关闭", "退出", "×", "✕", "✖") if include_exit else ("关闭", "×", "✕", "✖")
+    hit = _find_in_texts(texts, ocr_kws, rect=top_rect, exclude=("坚持", "放弃"))
     if hit:
         t, x, y = hit
-        log(f"    ⚠️  已在直播间 → 点击顶部 '{t}' @ ({x}, {y})")
-        safe_click(x, y, f"关闭直播间({t})", sleep_after=1.5)
+        log(f"  ⚠️  {label} → 点击顶部 '{t}' @ ({x}, {y})")
+        safe_click(x, y, f"{desc_prefix}({t})", sleep_after=1.5)
         return True
 
-    # 3) 右上角单个 X 按钮（严格限定右上角小区域，避免误点普通文本里的 X）
-    top_right_x = [int(SCREEN_W * 0.78), 0, SCREEN_W, int(SCREEN_H * 0.18)]
-    for t, x, y in texts:
+    top_right_x = [int(SCREEN_W * 0.78), 0, SCREEN_W, int(SCREEN_H * min(top_y_ratio, 0.20))]
+    for t, x, y in (texts or []):
         if t.strip() in ("X", "x") and _in_rect(x, y, top_right_x):
-            log(f"    ⚠️  已在直播间 → 点击右上角 '{t}' @ ({x}, {y})")
-            safe_click(x, y, "关闭直播间(X)", sleep_after=1.5)
+            log(f"  ⚠️  {label} → 点击右上角 '{t}' @ ({x}, {y})")
+            safe_click(x, y, f"{desc_prefix}(X)", sleep_after=1.5)
             return True
 
-    # 4) 返回键兜底
-    log("    未找到关闭按钮，按返回键兜底")
+    log(f"  {label}未识别到关闭按钮，按返回键兜底")
     try:
         action.Key.back()
         time.sleep(1.5)
         return True
     except Exception as e:
-        log(f"    返回键异常: {e}")
+        log(f"  返回键{desc_prefix}异常: {e}")
     return False
+
+
+def handle_live_room(texts) -> bool:
+    """
+    处理已进入直播间的情况：直播间不算广告时长，必须立即退出。
+    优先级：1) 顶部关闭/退出无障碍控件 → 2) 顶部关闭文字/符号 → 3) 右上角 X → 4) 返回键兜底。
+    """
+    return _close_top_overlay(texts, top_y_ratio=0.20, desc_prefix="关闭直播间", label="已在直播间")
 
 
 def check_and_click_continue_watching(texts=None) -> bool:
@@ -890,53 +981,25 @@ def _find_progress_unlock_button(texts):
 def _is_ad_landing_page(joined: str) -> bool:
     """
     判断是否为 App 内部广告落地页（会员推销页等）。
-    安全前提：当前没有进行中的倒计时（不含「秒后」），且没有「继续观看」挽留按钮。
+    安全前提：当前没有进行中的倒计时（不含「秒后/s后」），且没有「继续观看」挽留按钮。
     """
     if not joined:
         return False
-    if "秒后" in joined or any(kw in joined for kw in CONTINUE_WATCHING_KEYWORDS):
+    if "秒后" in joined or "s后" in joined.lower() or any(kw in joined for kw in CONTINUE_WATCHING_KEYWORDS):
         return False
-    return any(hint in joined for hint in AD_LANDING_HINTS)
+    joined_upper = joined.upper()
+    return any(hint.upper() in joined_upper for hint in AD_LANDING_HINTS)
 
 
 def handle_ad_landing_page(texts, desc_prefix="关闭落地页") -> bool:
     """
     关闭 App 内广告落地页：
       1) 无障碍顶部关闭/退出 desc 控件（y < 22%）
-      2) 顶部 OCR 文字/符号（关闭 / × / ✕ / ✖）
+      2) 顶部 OCR 文字/符号（关闭 / 退出 / × / ✕ / ✖）
       3) 右上角单个 X/x
       4) 返回键兜底
     """
-    top_rect = [0, 0, SCREEN_W, int(SCREEN_H * 0.22)]
-    for desc in ("关闭", "退出"):
-        sel_hit = _selector_find(desc, rect=top_rect, by="desc")
-        if sel_hit:
-            log(f"  ⚠️  广告落地页 → 点击顶部控件[{desc}] @ ({sel_hit['center_x']}, {sel_hit['center_y']})")
-            safe_click(sel_hit["center_x"], sel_hit["center_y"], f"{desc_prefix}(desc:{desc})", sleep_after=1.5)
-            return True
-
-    hit = _find_in_texts(texts, ("关闭", "×", "✕", "✖"), rect=top_rect)
-    if hit:
-        t, x, y = hit
-        log(f"  ⚠️  广告落地页 → 点击顶部 '{t}' @ ({x}, {y})")
-        safe_click(x, y, f"{desc_prefix}({t})", sleep_after=1.5)
-        return True
-
-    top_right_x = [int(SCREEN_W * 0.78), 0, SCREEN_W, int(SCREEN_H * 0.20)]
-    for t, x, y in (texts or []):
-        if t.strip() in ("X", "x") and _in_rect(x, y, top_right_x):
-            log(f"  ⚠️  广告落地页 → 点击右上角 '{t}' @ ({x}, {y})")
-            safe_click(x, y, f"{desc_prefix}(X)", sleep_after=1.5)
-            return True
-
-    log("  广告落地页未识别到关闭按钮，按返回键兜底")
-    try:
-        action.Key.back()
-        time.sleep(1.5)
-        return True
-    except Exception as e:
-        log(f"  返回键关闭落地页异常: {e}")
-    return False
+    return _close_top_overlay(texts, top_y_ratio=0.22, desc_prefix=desc_prefix, label="广告落地页")
 
 
 def wait_ad_countdown(timeout=AD_COUNTDOWN_TIMEOUT, stats=None):
@@ -945,6 +1008,7 @@ def wait_ad_countdown(timeout=AD_COUNTDOWN_TIMEOUT, stats=None):
     返回 (status, pos)：
       - ("ready", (cx, cy))         -> 顶部出现"领取成功"（携带坐标供阶段五直接点击）
       - ("quota_exhausted", None)   -> 检测到当日额度已领完
+      - ("on_home", None)           -> 全自动模式下连续检测到停留在首页，提前结束等待重试
       - ("timeout", None)           -> 超时或倒计时卡死未检测到广告结束
     """
     log("阶段四：等待广告倒计时结束")
@@ -955,6 +1019,7 @@ def wait_ad_countdown(timeout=AD_COUNTDOWN_TIMEOUT, stats=None):
     last_sec = -1
     last_sec_change_ts = start_ts
     consecutive_live_exits = 0
+    consecutive_home = 0
 
     top_reward_rect = [0, 0, SCREEN_W, int(SCREEN_H * 0.25)]
     top_countdown_rect = [0, 0, SCREEN_W, int(SCREEN_H * 0.18)]
@@ -968,10 +1033,12 @@ def wait_ad_countdown(timeout=AD_COUNTDOWN_TIMEOUT, stats=None):
                 if stats is not None:
                     stats["hijacks"] = stats.get("hijacks", 0) + 1
                 consecutive_live_exits = 0
+                consecutive_home = 0
                 continue
 
         texts = scan_screen_texts()
         if not texts:
+            consecutive_home = 0
             time.sleep(0.5)
             continue
 
@@ -998,6 +1065,7 @@ def wait_ad_countdown(timeout=AD_COUNTDOWN_TIMEOUT, stats=None):
                 if stats is not None:
                     stats["progress_unlocks"] = stats.get("progress_unlocks", 0) + 1
                 last_sec_change_ts = time.time()
+                consecutive_home = 0
                 continue
 
         # 4) App 内部广告落地页挡住画面（无倒计时且无继续观看时安全关闭）
@@ -1006,6 +1074,7 @@ def wait_ad_countdown(timeout=AD_COUNTDOWN_TIMEOUT, stats=None):
                 stats["landing_closed"] = stats.get("landing_closed", 0) + 1
             if handle_ad_landing_page(texts, desc_prefix="等待阶段-关闭落地页"):
                 last_sec_change_ts = time.time()
+                consecutive_home = 0
                 continue
 
         # 5) 直播互动弹窗（先排除短剧挽留弹窗）
@@ -1014,11 +1083,13 @@ def wait_ad_countdown(timeout=AD_COUNTDOWN_TIMEOUT, stats=None):
             if stats is not None:
                 stats["live_prompts"] = stats.get("live_prompts", 0) + 1
             if handle_live_prompt(texts):
+                consecutive_home = 0
                 continue
 
         # 6) 已在直播间（连续 3 次退出仍卡在直播间时强制切回汽水音乐）
         if any(kw in joined for kw in LIVE_ROOM_HINTS):
             consecutive_live_exits += 1
+            consecutive_home = 0
             log(f"  ⚠️  识别到直播间界面（第 {consecutive_live_exits} 次 / 轮询 {checks} 次）")
             if stats is not None:
                 stats["live_rooms"] = stats.get("live_rooms", 0) + 1
@@ -1042,13 +1113,14 @@ def wait_ad_countdown(timeout=AD_COUNTDOWN_TIMEOUT, stats=None):
             if any(ck in t for ck in COUNTDOWN_KEYWORDS):
                 countdown_item = t
                 break
-            if "秒后" in t and "进入" not in t and countdown_item is None:
+            if ("秒后" in t or "s后" in t.lower()) and "进入" not in t and countdown_item is None:
                 countdown_item = t
         if countdown_item:
-            m = re.search(r"(\d+)\s*秒后", countdown_item)
+            m = _COUNTDOWN_RE.search(countdown_item)
             if m:
                 sec = int(m.group(1))
                 now = time.time()
+                consecutive_home = 0
                 if sec != last_sec:
                     log(f"  广告倒计时中... {countdown_item}")
                     last_sec = sec
@@ -1062,8 +1134,18 @@ def wait_ad_countdown(timeout=AD_COUNTDOWN_TIMEOUT, stats=None):
         # 8) 短剧/视频中途挽留或意外暂停 → 点击"继续观看"
         if check_and_click_continue_watching(texts):
             consecutive_live_exits = 0
+            consecutive_home = 0
             last_sec_change_ts = time.time()
             continue
+
+        # 9) 全自动模式下若连续两次确认停在首页且未进过倒计时，避免空等满 65s
+        if AUTO_CLICK_MIAN and last_sec == -1 and is_on_home_page(texts):
+            consecutive_home += 1
+            if consecutive_home >= 2:
+                log("  ⚠️  连续检测到仍停留在首页（免字点击可能未触发广告），提前结束等待并重试")
+                return ("on_home", None)
+        else:
+            consecutive_home = 0
 
         time.sleep(0.6)
 
@@ -1098,8 +1180,12 @@ def claim_reward(reward_pos=None) -> str:
 
     time.sleep(1.5)
 
-    # 步骤2：最多轮询 3 次（每次仅 1 次全屏 OCR），兼顾弹出延迟、自动到账与额度用尽
+    # 步骤2：最多轮询 3 次（每次仅 1 次全屏 OCR），兼顾弹出延迟、自动到账、前台劫持与额度用尽
     for attempt in range(3):
+        if ensure_in_app():
+            time.sleep(0.8)
+            continue
+
         texts = scan_screen_texts()
         joined = " | ".join(t for t, _, _ in texts)
 
@@ -1137,6 +1223,10 @@ def claim_reward(reward_pos=None) -> str:
                 log("  步骤1点击未生效，重试点一次'领取成功'")
                 safe_click(still_top[1], still_top[2], "步骤1重试-领取成功")
         time.sleep(0.8)
+
+    if ensure_in_app():
+        log("  ⚠️  步骤1后发生前台跳转劫持，判定本轮领取失败（不误计为已到账）")
+        return "failed"
 
     final_texts = scan_screen_texts()
     if _find_in_texts(final_texts, ("领取成功",), rect=top_reward_rect):
@@ -1195,18 +1285,23 @@ def notify_summary(msg: str):
             pass
 
 
+def _new_stats():
+    """初始化单次运行统计字典"""
+    return {
+        "claimed": 0,
+        "live_prompts": 0,
+        "live_rooms": 0,
+        "hijacks": 0,
+        "restarts": 0,
+        "progress_unlocks": 0,
+        "landing_closed": 0,
+    }
+
+
 def run_ad_loop(stats=None) -> int:
     """核心广告领取循环"""
     if stats is None:
-        stats = {
-            "claimed": 0,
-            "live_prompts": 0,
-            "live_rooms": 0,
-            "hijacks": 0,
-            "restarts": 0,
-            "progress_unlocks": 0,
-            "landing_closed": 0,
-        }
+        stats = _new_stats()
 
     log("\n" + "#" * 60)
     log("🎯 进入核心广告领取循环")
@@ -1234,20 +1329,26 @@ def run_ad_loop(stats=None) -> int:
 
         if status != "ready":
             idle_count += 1
-            log(f"  本轮未检测到广告结束（连续 {idle_count}/{MAX_IDLE_ROUNDS}）")
+            reason = "仍停留在首页" if status == "on_home" else "未检测到广告结束"
+            log(f"  本轮{reason}（连续 {idle_count}/{MAX_IDLE_ROUNDS}）")
             if idle_count >= MAX_IDLE_ROUNDS:
                 log(f"  ⚠️  连续 {MAX_IDLE_ROUNDS} 轮无广告，可能当日额度已用完，退出")
                 break
 
-            # 先拦截可能已跳转至外部应用的界面
-            if ensure_in_app():
-                stats["hijacks"] = stats.get("hijacks", 0) + 1
+            if status != "on_home":
+                # 先拦截可能已跳转至外部应用的界面
+                if ensure_in_app():
+                    stats["hijacks"] = stats.get("hijacks", 0) + 1
 
             # 连续失败达到 3 的倍数：重启 App 清理异常状态并重新过开屏/弹窗
             if AUTO_RESTART_APP and idle_count % 3 == 0:
                 restart_app(stats=stats)
+                on_home = ensure_home_page(max_rounds=3)
+            elif status == "on_home":
+                on_home = True
+            else:
+                on_home = ensure_home_page(max_rounds=3)
 
-            on_home = ensure_home_page(max_rounds=3)
             if AUTO_CLICK_MIAN:
                 dismiss_popups(max_rounds=1)
                 if on_home or is_on_home_page():
@@ -1256,7 +1357,7 @@ def run_ad_loop(stats=None) -> int:
                     time.sleep(2.5)
                 else:
                     log("  ⚠️  未确认处于首页，跳过点击'免'字以防误触")
-            time.sleep(2.0)
+            time.sleep(1.0 if status == "on_home" else 2.0)
             continue
 
         res = claim_reward(reward_pos=reward_pos)
@@ -1309,15 +1410,7 @@ def ensure_awake():
 def main():
     """脚本入口"""
     start_time = time.time()
-    stats = {
-        "claimed": 0,
-        "live_prompts": 0,
-        "live_rooms": 0,
-        "hijacks": 0,
-        "restarts": 0,
-        "progress_unlocks": 0,
-        "landing_closed": 0,
-    }
+    stats = _new_stats()
     log("🎵 汽水音乐自动看广告脚本（安卓版）启动")
     log(
         f"   包名: {APP_PACKAGE} | OCR引擎: {OCR_ENGINE} | 预设: {MIAN_PRESET} "

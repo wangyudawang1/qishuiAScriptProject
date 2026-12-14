@@ -1,5 +1,17 @@
 # 更新日志 (Changelog)
 
+## Unreleased
+
+### 新增与优化 (Added & Improved)
+- **配置健壮性校验 (`_validate_config`) 与解析告警**：校验比例坐标区间 `(0, 1)`、正数/非负数值及 `MAX_AD_TIMEOUT >= AD_COUNTDOWN_TIMEOUT`；`config.py` 语法错误或加载异常不再静默吞掉；`MIAN_PRESET` 名称写错时向 `stderr` 输出明确告警与可选预设列表（PR #2）。
+- **双向备选入口与动态晋升 (`enter_ad_from_home`)**：`MIAN_FALLBACK_RATIOS` 同时覆盖 `default_top_right` 与 `huawei_play_side`；备选坐标一旦生效自动晋升为本轮会话主入口，后续轮次不再重复误点。
+- **首页卡滞快速恢复 (`on_home`)**：全自动模式下若 `wait_ad_countdown()` 连续 2 帧确认仍在首页且未进入倒计时，立即提前返回并重试点击「免」字，避免空等 65 秒。
+- **领奖阶段前台劫持拦截 (`claim_reward`)**：步骤 2 轮询与最终状态确认前调用 `ensure_in_app()`，防止点击「领取成功」误跳应用商店后被误判为已到账。
+- **控件限位微抖动与通用浮层关闭**：`_selector_find()` 暴露 `rect` 边界并传入 `safe_click(..., bound_rect=...)`；抽取 `_close_top_overlay()` 与 `_new_stats()` 消除重复代码，倒计时兼容 `18s后` 英文缩写，落地页支持大小写 `SVIP` 与「退出」按钮。
+- **单元测试扩充至 49/49**：新增 10 组覆盖配置校验、损坏配置加载告警、双向回退晋升、`on_home` 快速重进、劫持防误判与控件限位抖动的回归测试。
+
+---
+
 ## v2.0.0 (2026-11-25)
 
 ### 新增 (Added)

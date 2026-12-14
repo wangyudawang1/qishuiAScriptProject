@@ -50,8 +50,9 @@ MIAN_PRESET = "default_top_right"
 MIAN_X_RATIO = None
 MIAN_Y_RATIO = None
 
-# 若主坐标点击后仍停在首页，依次自动尝试的备选坐标比例列表
+# 若主坐标点击后仍停在首页，依次自动尝试的备选坐标比例列表（生效后本轮运行会自动切换为主入口）
 MIAN_FALLBACK_RATIOS = (
+    (0.937, 0.063),
     (0.790, 0.814),
 )
 AUTO_TRY_MIAN_FALLBACK = True           # 开启多位置自动回退探测

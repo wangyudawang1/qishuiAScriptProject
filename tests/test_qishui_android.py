@@ -7,9 +7,10 @@ import importlib.util
 import io
 import os
 import sys
+import tempfile
 import types
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -258,6 +259,7 @@ class TestQishuiAndroid(unittest.TestCase):
         qishui.CLICK_JITTER_PX = 0
         qishui.AUTO_TRY_MIAN_FALLBACK = False
         qishui.ENABLE_COLD_RESTART_FALLBACK = False
+        qishui.MIAN_FALLBACK_RATIOS = ((0.937, 0.063), (0.790, 0.814))
         qishui.MIAN_X_RATIO = 0.937
         qishui.MIAN_Y_RATIO = 0.063
 
@@ -788,6 +790,147 @@ class TestQishuiAndroid(unittest.TestCase):
         self.assertEqual(STUBS.shell_calls, [f"am force-stop {qishui.APP_PACKAGE}"])
         self.assertEqual(STUBS.opened_packages, [qishui.APP_PACKAGE])
         self.assertEqual(stats["restarts"], 1)
+
+    # ---------- 11. v2.1.0 配置校验 / 快速回首页 / 劫持兜底 / 限位抖动回归测试 ----------
+
+    def test_config_py_keys_match_default_config(self):
+        cfg_path = os.path.join(ROOT_DIR, "config.py")
+        spec = importlib.util.spec_from_file_location("qishui_repo_config_check", cfg_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        for key in qishui._DEFAULT_CONFIG:
+            self.assertTrue(hasattr(mod, key), f"config.py 缺少配置项 {key}")
+
+    def test_validate_config_warns_and_clamps_invalid_values(self):
+        bad = dict(qishui._DEFAULT_CONFIG)
+        bad["MIAN_X_RATIO"] = 910        # 误填像素坐标
+        bad["MIAN_Y_RATIO"] = 0.5
+        bad["MAX_LOOP_COUNT"] = 0         # 非法 <= 0
+        bad["AD_COUNTDOWN_TIMEOUT"] = 80
+        bad["MAX_AD_TIMEOUT"] = 50        # 小于 AD_COUNTDOWN_TIMEOUT
+        bad["CLICK_JITTER_PX"] = -3       # 负数钳位为 0
+        bad["LOOP_INTERVAL"] = True       # bool 不能当 int 用
+
+        validated, warns = qishui._validate_config(bad)
+        self.assertEqual((validated["MIAN_X_RATIO"], validated["MIAN_Y_RATIO"]), (0.937, 0.063))
+        self.assertEqual(validated["MAX_LOOP_COUNT"], qishui._DEFAULT_CONFIG["MAX_LOOP_COUNT"])
+        self.assertEqual(validated["MAX_AD_TIMEOUT"], 80)
+        self.assertEqual(validated["CLICK_JITTER_PX"], 0)
+        self.assertEqual(validated["LOOP_INTERVAL"], 0)
+        self.assertGreaterEqual(len(warns), 5)
+
+    def test_load_user_config_warns_on_broken_config_file(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            broken_cfg = os.path.join(tmpdir, "config.py")
+            with open(broken_cfg, "w", encoding="utf-8") as f:
+                f.write("MAX_LOOP_COUNT = (\n")
+            err_buf = io.StringIO()
+            with patch.object(qishui, "__file__", os.path.join(tmpdir, "__init__.py")), \
+                 patch.object(qishui, "__package__", None):
+                with redirect_stderr(err_buf):
+                    resolved = qishui._load_user_config()
+            self.assertIn("加载 config.py 失败", err_buf.getvalue())
+            self.assertEqual(resolved["MAX_LOOP_COUNT"], qishui._DEFAULT_CONFIG["MAX_LOOP_COUNT"])
+
+    def test_enter_ad_from_home_promotes_working_fallback_and_supports_huawei_to_default(self):
+        qishui.AUTO_TRY_MIAN_FALLBACK = True
+        qishui.MIAN_X_RATIO = 0.790
+        qishui.MIAN_Y_RATIO = 0.814
+        home_seq = iter([True, False])  # 华为预设未生效 -> 回退到默认右上角后离开首页
+        with patch.object(qishui, "is_on_home_page", lambda: next(home_seq)), patch.object(qishui.time, "sleep"):
+            ok = qishui.enter_ad_from_home(verify=True)
+        self.assertTrue(ok)
+        self.assertEqual(
+            STUBS.clicks,
+            [(int(1080 * 0.790), int(2400 * 0.814)), (int(1080 * 0.937), int(2400 * 0.063))],
+        )
+        # 生效的备选坐标自动晋升为本次运行主入口
+        self.assertEqual((qishui.MIAN_X_RATIO, qishui.MIAN_Y_RATIO), (0.937, 0.063))
+
+    def test_wait_ad_countdown_returns_on_home_quickly_in_auto_mode_and_not_in_manual_mode(self):
+        clock = _FakeClock(step=1.0)
+        qishui.AUTO_CLICK_MIAN = True
+        STUBS.ocr_find_all_handler = lambda: _ocr_dicts(("发现", 180, 2300), ("音乐", 540, 2300))
+        with patch.object(qishui.time, "time", clock.time), patch.object(qishui.time, "sleep", clock.sleep):
+            status, pos = qishui.wait_ad_countdown(timeout=65)
+        self.assertEqual((status, pos), ("on_home", None))
+        self.assertEqual(STUBS.ocr_find_all_calls, 2)  # 仅 2 次检测即快速返回，不空等 65s
+
+        # 半自动模式下等待用户手动点"免"字，不应因停在首页提前退出
+        STUBS.reset()
+        clock2 = _FakeClock(step=2.0)
+        qishui.AUTO_CLICK_MIAN = False
+        frames = iter([
+            _ocr_dicts(("发现", 180, 2300)),
+            _ocr_dicts(("发现", 180, 2300)),
+            _ocr_dicts(("领取成功", 960, 110)),
+        ])
+        STUBS.ocr_find_all_handler = lambda: next(frames)
+        with patch.object(qishui.time, "time", clock2.time), patch.object(qishui.time, "sleep", clock2.sleep):
+            status2, pos2 = qishui.wait_ad_countdown(timeout=20)
+        self.assertEqual((status2, pos2), ("ready", (960, 110)))
+
+    def test_run_ad_loop_handles_on_home_quickly_and_respects_max_idle(self):
+        qishui.MAX_IDLE_ROUNDS = 2
+        qishui.MAX_LOOP_COUNT = 10
+        ensure_calls = {"n": 0}
+
+        def _fake_ensure(max_rounds=3):
+            ensure_calls["n"] += 1
+            return True
+
+        with patch.object(qishui, "wait_ad_countdown", lambda timeout=65, stats=None: ("on_home", None)), \
+             patch.object(qishui, "ensure_home_page", _fake_ensure), \
+             patch.object(qishui, "dismiss_popups", lambda max_rounds=1: 0), \
+             patch.object(qishui, "enter_ad_from_home", lambda verify=True: True), \
+             patch.object(qishui.time, "sleep"):
+            total = qishui.run_ad_loop()
+        self.assertEqual(total, 0)
+        self.assertEqual(ensure_calls["n"], 0)  # on_home 分支跳过多余返回键检查，且受 MAX_IDLE_ROUNDS 限制退出
+
+    def test_wait_ad_countdown_parses_lowercase_s_countdown_format(self):
+        clock = _FakeClock(step=2.0)
+        frames = iter([
+            _ocr_dicts(("18s后可领取奖励", 280, 110)),
+            _ocr_dicts(("领取成功", 960, 110)),
+        ])
+        STUBS.ocr_find_all_handler = lambda: next(frames)
+        buf = io.StringIO()
+        with patch.object(qishui.time, "time", clock.time), patch.object(qishui.time, "sleep", clock.sleep):
+            with redirect_stdout(buf):
+                status, pos = qishui.wait_ad_countdown(timeout=10)
+        self.assertEqual((status, pos), ("ready", (960, 110)))
+        self.assertIn("18s后可领取奖励", buf.getvalue())
+
+    def test_ad_landing_page_case_insensitive_svip_and_exit_button(self):
+        self.assertTrue(qishui._is_ad_landing_page("尊享 svip 特权"))
+        self.assertFalse(qishui._is_ad_landing_page("12s后可领取 | svip"))
+        with patch.object(qishui.time, "sleep"):
+            ok = qishui.handle_ad_landing_page([("svip", 540, 800), ("退出", 960, 120)])
+        self.assertTrue(ok)
+        self.assertEqual(STUBS.clicks, [(960, 120)])
+
+    def test_claim_reward_recovers_from_foreground_hijack_instead_of_false_claim(self):
+        # 始终处于外部应用（例如点击"领取成功"误跳应用商店），绝不能误判为已到账
+        STUBS.foreground_app = "com.bbk.appstore"
+        with patch.object(qishui.time, "sleep"):
+            res = qishui.claim_reward(reward_pos=(960, 120))
+        self.assertEqual(res, "failed")
+        self.assertEqual(len(STUBS.opened_packages), 4)  # 3 次轮询拉回 + 最终校验拉回
+
+    def test_selector_find_exposes_rect_for_bounded_jitter_clicks(self):
+        qishui.CLICK_JITTER_PX = 8
+        clock = _FakeClock()
+        small_btn = FakeNode(rect=FakeAScriptRect(950, 90, 990, 130))
+        STUBS.selector_handler = lambda by, val: [small_btn] if val == "跳过广告" else None
+        with patch.object(qishui.time, "time", clock.time), patch.object(qishui.time, "sleep", clock.sleep):
+            ok = qishui.skip_splash_ad(timeout=3)
+        self.assertTrue(ok)
+        cx, cy = STUBS.clicks[-1]
+        self.assertGreaterEqual(cx, 950)
+        self.assertLessEqual(cx, 990)
+        self.assertGreaterEqual(cy, 90)
+        self.assertLessEqual(cy, 130)
 
 
 if __name__ == "__main__":

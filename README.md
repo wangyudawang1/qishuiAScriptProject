@@ -2,7 +2,7 @@
 
 [![Unit Tests CI](https://github.com/wangyudawang1/qishuiAScriptProject/actions/workflows/test.yml/badge.svg)](https://github.com/wangyudawang1/qishuiAScriptProject/actions/workflows/test.yml)
 [![Release](https://img.shields.io/github/v/release/wangyudawang1/qishuiAScriptProject?display_name=tag)](https://github.com/wangyudawang1/qishuiAScriptProject/releases)
-[![Unit Tests](https://img.shields.io/badge/Tests-36%2F36%20ALL%20GREEN-brightgreen)](tests/test_qishui_android.py)
+[![Unit Tests](https://img.shields.io/badge/Tests-49%2F49%20ALL%20GREEN-brightgreen)](tests/test_qishui_android.py)
 ![Platform](https://img.shields.io/badge/platform-Android-green)
 ![Framework](https://img.shields.io/badge/framework-AScript-blue)
 ![Based on](https://img.shields.io/badge/based%20on-iOS%20version-orange)
@@ -29,10 +29,10 @@
 | :--- | :--- | :--- |
 | **AScript `Selector` + `Rect` 修复** | 仅尝试 `.left/.top`（遗漏 AScript 原生 `Rect.x1/y1/x2/y2`），未绑定 `mode=2`，且控件查找未校 `rect` 边界 | 新增 `_parse_rect()` 兼容 `x1/y1/x2/y2` 与 `left/top/right/bottom`，绑定 `SELECTOR_MODE = 2`，强制 `_in_rect()` 校验并支持 `find_all()` |
 | **弹窗清理单次扫描提速 14× + 安全返回** | `dismiss_popups()` 每轮逐词 OCR 耗时 5~11 秒；找不到关闭按钮时盲点 `y=8%` 易误触顶部搜索栏 | 改为每轮单次 `scan_screen_texts()` + 内存匹配；兜底改用 `action.Key.back()`；`ocr_find(rect=...)` 消除无谓双倍全屏 OCR |
-| **多机型入口预设 & 进度弹窗/落地页兼容** | 写死右上角单坐标，华为等机型播放页右侧入口点不到；缺少「解锁第N天畅听」与会员推销落地页关闭逻辑 | 配置抽离至 [`config.py`](config.py)，内置 `default_top_right` 与 `huawei_play_side` 预设 + 自动回退探测；精准处理进度解锁弹窗与 App 内落地页 |
-| **精准首页校验 & 倒计时卡死早退** | 首页全屏子串匹配易被广告文案「发现好物」误触发；视频缓冲冻结会死等满 95 秒 | 顶部/底部区域分离 + 底部标签精确匹配；同一倒计时秒数停滞 ≥ 15 秒提前结束并重启恢复（`Home` 键打断 + 可选冷重启） |
-| **防机械点击微抖动 & 目标次数控制** | 固定像素坐标连点；无领满 N 次自动停止与结束提示 | 新增 `CLICK_JITTER_PX`（边界内 ±4px 微抖动）、`TARGET_CLAIM_COUNT` 与可选 `Toast` 统计汇总 |
-| **工程规范、测试 CI 与手机端直装包** | 测试覆盖不足且无开箱即用手机包 | 扩充至 **36 组零真机依赖单元测试**（[`tests/test_qishui_android.py`](tests/test_qishui_android.py)）、4 矩阵 CI，并在 [Releases](https://github.com/wangyudawang1/qishuiAScriptProject/releases) 提供纯净手机端 `.zip` |
+| **多机型入口预设 & 进度弹窗/落地页兼容** | 写死右上角单坐标，华为等机型播放页右侧入口点不到；缺少「解锁第N天畅听」与会员推销落地页关闭逻辑 | 配置抽离至 [`config.py`](config.py)，内置 `default_top_right` 与 `huawei_play_side` 双向回退 + 生效自动晋升，新增配置启动校验与异常告警；精准处理进度解锁弹窗与大小写兼容的 App 内落地页 |
+| **精准首页校验、快速重进 & 倒计时早退** | 首页全屏子串匹配易误判；点「免」未进广告会干等满 65 秒；视频缓冲冻结会死等满 95 秒 | 顶部/底部区域分离 + 底部标签精确匹配；全自动模式连续检测到仍在首页立即提前重进（`on_home`）；同一倒计时秒数停滞 ≥ 15 秒提前结束，且兼容 `s后` 英文缩写倒计时；领奖阶段新增前台劫持拦截防止误计成功 |
+| **防机械点击微抖动 & 目标次数控制** | 固定像素坐标连点，控件点击抖动缺少边界限制；无领满 N 次自动停止与结束提示 | 新增 `CLICK_JITTER_PX`（结合控件 `rect` 限位 ±4px 微抖动）、`TARGET_CLAIM_COUNT` 与可选 `Toast` 统计汇总 |
+| **工程规范、测试 CI 与手机端直装包** | 测试覆盖不足且无开箱即用手机包 | 扩充至 **49 组零真机依赖单元测试**（[`tests/test_qishui_android.py`](tests/test_qishui_android.py)）、4 矩阵 CI，并在 [Releases](https://github.com/wangyudawang1/qishuiAScriptProject/releases) 提供纯净手机端 `.zip` |
 
 ---
 
@@ -72,7 +72,7 @@ qishuiAScriptProject/
 ├── config.py                       # 独立用户配置（预设坐标、超时、抖动、目标次数等）
 ├── __init___ios_backup.py          # 原 iOS 版脚本完整备份
 ├── tests/
-│   └── test_qishui_android.py      # 36 组核心状态机与回归单元测试（纯标准库）
+│   └── test_qishui_android.py      # 49 组核心状态机与回归单元测试（纯标准库）
 ├── .github/
 │   ├── workflows/
 │   │   ├── test.yml                # GitHub Actions 4 矩阵 CI
@@ -164,7 +164,7 @@ AScript 没有内置定时任务，用手机系统自带的能力：
 | `APP_PACKAGE` | `"com.luna.music"` | 安卓版汽水音乐包名 |
 | `MIAN_PRESET` | `"default_top_right"` | 入口坐标预设：`"default_top_right"` `(0.937, 0.063)` 或 `"huawei_play_side"` `(0.790, 0.814)` |
 | `MIAN_X_RATIO` / `MIAN_Y_RATIO` | `None` | 手动微调相对比例；设为小数时优先覆盖预设 |
-| `AUTO_TRY_MIAN_FALLBACK` | `True` | 主坐标点击后若仍在首页，自动尝试备选入口坐标 |
+| `AUTO_TRY_MIAN_FALLBACK` | `True` | 主坐标点击后若仍在首页，双向自动尝试备选入口坐标并晋升生效位置 |
 | `AUTO_CLICK_MIAN` | `True` | 是否自动点「免」字（`False` = 半自动，由你手动点第一次） |
 | `SELECTOR_MODE` | `2` | 无障碍控件检索模式（`2=FILTERED_SIMPLE`，root 设备改 `9`，HID 改 `6`） |
 | `TARGET_CLAIM_COUNT` | `0` | 目标领取次数（`0` = 不限次数，领满或空跑达上限退出） |
@@ -205,7 +205,7 @@ AScript 没有内置定时任务，用手机系统自带的能力：
 ## 已知要点与坑点防御
 
 1. **「免」字是图片按钮**：控件树里没有它，OCR 也识别不出。代码在 `main()` 与失败恢复分支均**先确认已停在首页**，再按比例坐标点击，绝不盲目点击。
-2. **倒计时文案**：位于顶部区域（`y < 18%`），代码使用 `r"(\d+)\s*秒后"` 完整解析两位数秒数并动态顺延超时。
+2. **倒计时文案**：位于顶部区域（`y < 18%`），代码使用 `r"(\d+)\s*[秒sS]后"` 完整解析两位数秒数及 `18s后` 变体并动态顺延超时。
 3. **底部假文案屏蔽**：「领取成功」严格限定在顶部栏（`y < 25%`），防止广告正文内的营销文案误触发阶段五。
 4. **广告底部有「立即下载」大按钮**：「继续观看」严格限定在屏幕中段（`y: 25%~68%`），绝不误触底部下载跳转。
 5. **不要写 `if __name__ == "__main__"`**：AScript 工程入口约定不同，主体代码直接写在顶层；测试时通过环境变量 `QISHUI_TEST_MODE=1` 安全隔离入口。
