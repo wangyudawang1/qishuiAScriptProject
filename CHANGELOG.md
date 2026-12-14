@@ -1,8 +1,9 @@
 # 更新日志 (Changelog)
 
-## Unreleased
+## v2.1.0 (2026-12-14)
 
 ### 新增与优化 (Added & Improved)
+- **新增 MIT 开源协议 (`LICENSE`)**：明确项目开源授权，并在 `.vscode/.syncignore` 中排除同步至手机端。
 - **配置健壮性校验 (`_validate_config`) 与解析告警**：校验比例坐标区间 `(0, 1)`、正数/非负数值及 `MAX_AD_TIMEOUT >= AD_COUNTDOWN_TIMEOUT`；`config.py` 语法错误或加载异常不再静默吞掉；`MIAN_PRESET` 名称写错时向 `stderr` 输出明确告警与可选预设列表（PR #2）。
 - **双向备选入口与动态晋升 (`enter_ad_from_home`)**：`MIAN_FALLBACK_RATIOS` 同时覆盖 `default_top_right` 与 `huawei_play_side`；备选坐标一旦生效自动晋升为本轮会话主入口，后续轮次不再重复误点。
 - **首页卡滞快速恢复 (`on_home`)**：全自动模式下若 `wait_ad_countdown()` 连续 2 帧确认仍在首页且未进入倒计时，立即提前返回并重试点击「免」字，避免空等 65 秒。

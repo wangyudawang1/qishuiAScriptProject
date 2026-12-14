@@ -3,6 +3,7 @@
 [![Unit Tests CI](https://github.com/wangyudawang1/qishuiAScriptProject/actions/workflows/test.yml/badge.svg)](https://github.com/wangyudawang1/qishuiAScriptProject/actions/workflows/test.yml)
 [![Release](https://img.shields.io/github/v/release/wangyudawang1/qishuiAScriptProject?display_name=tag)](https://github.com/wangyudawang1/qishuiAScriptProject/releases)
 [![Unit Tests](https://img.shields.io/badge/Tests-49%2F49%20ALL%20GREEN-brightgreen)](tests/test_qishui_android.py)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Android-green)
 ![Framework](https://img.shields.io/badge/framework-AScript-blue)
 ![Based on](https://img.shields.io/badge/based%20on-iOS%20version-orange)
@@ -83,6 +84,7 @@ qishuiAScriptProject/
 │   ├── settings.json               # 平台 / 设备地址 / Python 路径
 │   └── .syncignore                 # 手机端同步排除规则（自动排除 tests/、.github/、文档等）
 ├── .trae/rules/ascript.md          # AScript AI 编码规则
+├── LICENSE                         # MIT 开源协议
 └── .gitattributes                  # 统一 LF 换行符策略
 ```
 
